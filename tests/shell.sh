@@ -58,7 +58,11 @@ if [[ -s "$HOME/.nvm/nvm.sh" ]]; then
   check 'nvm loads on first use' 'nvm --version >/dev/null && print -r -- "nvm=${+functions[nvm_ls_current]}"' 'nvm=1'
 fi
 if command -v zoxide >/dev/null; then
-  check 'j and z jump to directories' 'whence -w j __zoxide_z' '__zoxide_z: function'
+  # In a database of its own, so that the user's directories stay as they are.
+  jump_db="$(mktemp -d)"
+  check 'j jumps to directories' \
+    "export _ZO_DATA_DIR=$jump_db; zoxide add /usr/share && j share && print -r -- \"at=\$PWD\"" 'at=/usr/share'
+  rm -rf -- "${jump_db:?}"
 fi
 
 # A new completion file has to be picked up although the dump is cached.

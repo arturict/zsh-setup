@@ -637,6 +637,18 @@ disable_duplicate_loaders() {
   rm -f "$tmp_file"
 }
 
+ensure_fzf_shell_files() {
+  # Ubuntu ships the key bindings of fzf as documentation, which minimized
+  # servers and containers leave out. fzf only prints them itself since 0.48.
+  local examples="/usr/share/doc/fzf/examples"
+  if [[ -r "$examples/key-bindings.zsh" ]] || fzf --zsh >/dev/null 2>&1; then
+    return
+  fi
+  run_with_sudo apt-get install -y --reinstall \
+    -o "Dpkg::Options::=--path-include=$examples/*" fzf ||
+    print_warning "The key bindings of fzf could not be installed"
+}
+
 install_apt_packages() {
   print_step "1" "Installing Ubuntu packages with apt"
   export DEBIAN_FRONTEND=noninteractive
@@ -656,6 +668,7 @@ install_apt_packages() {
     run_with_sudo apt-get install -y "${optional[@]}"
   fi
 
+  ensure_fzf_shell_files
   resolve_zsh_bin
 
   if command -v update-command-not-found >/dev/null 2>&1; then
