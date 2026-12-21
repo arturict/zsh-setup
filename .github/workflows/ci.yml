@@ -8,16 +8,26 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   syntax:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Bash syntax
+      - uses: actions/checkout@v7
+      - name: Shell syntax
         run: |
-          for f in setup.sh install-zsh-setup.sh bin/t bin/devhub bin/devhub-core assets/tmux-auto.bash; do
-            bash -n "$f"
+          sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+          for f in setup.sh install-zsh-setup.sh tests/shell.sh bin/t bin/devhub bin/devhub-core assets/tmux-auto.bash; do
+            bash -n "$f" || exit 1
           done
+          for f in shell/*.zsh assets/tmux-auto.zsh; do
+            zsh -n "$f" || exit 1
+          done
+      - name: ShellCheck
+        run: shellcheck -S warning -e SC2088 setup.sh install-zsh-setup.sh tests/shell.sh bin/t bin/devhub bin/devhub-core
       - name: PowerShell syntax
         shell: pwsh
         run: |
@@ -32,8 +42,13 @@ jobs:
   install:
     # A fresh Ubuntu install followed by a re-run, the path existing machines take
     # through `devhub update`. The installer exits non-zero when a check fails.
+    name: install (${{ matrix.ubuntu }})
     runs-on: ubuntu-24.04
-    container: ubuntu:24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04", "26.04"]
+    container: ubuntu:${{ matrix.ubuntu }}
     steps:
       - name: Prepare a non-root user
         run: |
@@ -41,13 +56,24 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y sudo git ca-certificates curl perl
           useradd -m -s /bin/bash ci
           echo 'ci ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ci
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fresh install
         run: |
           cp -r "$GITHUB_WORKSPACE" /home/ci/src && chown -R ci:ci /home/ci/src
           sudo -u ci -H bash -c 'cd ~ && sudo -E bash src/setup.sh --yes'
+      - name: Check the shell
+        run: sudo -u ci -H bash -c 'cd ~ && bash src/tests/shell.sh'
+      - name: Add what older setups left behind
+        run: |
+          sudo -u ci -H bash -c 'cd ~ && cat >> .zshrc' <<'RC'
+          export NVM_DIR="$HOME/.nvm"
+          [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
+          [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
+          [[ -f "$HOME/.config/artur-zsh-setup/tmux-auto.zsh" ]] && source "$HOME/.config/artur-zsh-setup/tmux-auto.zsh"
+          alias keep-me='true'
+          RC
       - name: Re-run as update
         run: sudo -u ci -H bash -c 'cd ~ && sudo -E bash src/setup.sh --yes'
-      - name: Interactive startup time
+      - name: Check the shell again
         run: |
-          sudo -u ci -H bash -c 'cd ~ && zsh -i -c exit && for i in 1 2 3 4 5; do time zsh -i -c exit; done'
+          sudo -u ci -H bash -c 'cd ~ && bash src/tests/shell.sh && grep -q "^alias keep-me" .zshrc && ! grep -Eq "^\[ -s .*nvm.sh" .zshrc'

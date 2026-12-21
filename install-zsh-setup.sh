@@ -9,14 +9,13 @@ ZSH_AUTOSUGGESTIONS_REPO="https://github.com/zsh-users/zsh-autosuggestions.git"
 ZSH_SYNTAX_HIGHLIGHTING_REPO="https://github.com/zsh-users/zsh-syntax-highlighting.git"
 ZSH_COMPLETIONS_REPO="https://github.com/zsh-users/zsh-completions.git"
 PYENV_REPO="https://github.com/pyenv/pyenv.git"
-OH_MY_ZSH_INSTALL_URL="https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh"
+OH_MY_ZSH_REPO="https://github.com/ohmyzsh/ohmyzsh.git"
 BUN_INSTALL_URL="https://bun.com/install"
 UV_INSTALL_URL="https://astral.sh/uv/install.sh"
-NVM_INSTALL_URL="https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh"
+NVM_INSTALL_URL="https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh"
 SOURCE_DIR="${DEVHUB_SOURCE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 
 APT_PACKAGES=(
-  autojump
   bat
   build-essential
   ca-certificates
@@ -46,6 +45,13 @@ APT_PACKAGES=(
   xz-utils
   zlib1g-dev
   zsh
+)
+
+# Not packaged on every supported Ubuntu release; the shell works without them.
+OPTIONAL_APT_PACKAGES=(
+  eza
+  fd-find
+  zoxide
 )
 
 NON_INTERACTIVE=0
@@ -227,7 +233,6 @@ TARGET_CONFIG_DIR="$TARGET_HOME/.config/artur-zsh-setup"
 TARGET_CONFIG_FILE="$TARGET_CONFIG_DIR/zshrc.zsh"
 TARGET_PROFILE_FILE="$TARGET_CONFIG_DIR/zprofile.zsh"
 TARGET_ENV_FILE="$TARGET_CONFIG_DIR/env.zsh"
-TARGET_ZSHENV_FILE="$TARGET_CONFIG_DIR/zshenv.zsh"
 TARGET_COMPLETIONS_DIR="$TARGET_CONFIG_DIR/completions"
 TARGET_ZSHRC="$TARGET_HOME/.zshrc"
 TARGET_ZPROFILE="$TARGET_HOME/.zprofile"
@@ -351,32 +356,6 @@ git_sync_repo() {
   record_status installed "$label"
 }
 
-install_oh_my_zsh() {
-  if run_as_target_user "[[ -d '$TARGET_ZSH/.git' ]]"; then
-    if run_as_target_user "git -C '$TARGET_ZSH' pull --ff-only"; then
-      print_success "Oh My Zsh updated"
-      record_status updated "Oh My Zsh"
-    else
-      print_warning "Oh My Zsh exists but could not fast-forward. Left untouched."
-      record_status skipped "Oh My Zsh"
-    fi
-    return
-  fi
-
-  if run_as_target_user "[[ -d '$TARGET_ZSH' ]]"; then
-    print_warning "Oh My Zsh directory exists but is not a git checkout: $TARGET_ZSH"
-    record_status skipped "Oh My Zsh"
-    return
-  fi
-
-  # Without an existing ~/.zshrc the Oh My Zsh installer writes its template,
-  # which loads Oh My Zsh a second time below the managed block. An empty file
-  # makes KEEP_ZSHRC apply; the managed loader block is added later.
-  run_as_target_user "touch '$TARGET_ZSHRC'"
-  run_as_target_user "RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c \"\$(curl -fsSL '$OH_MY_ZSH_INSTALL_URL')\" \"\" --unattended"
-  print_success "Oh My Zsh installed"
-  record_status installed "Oh My Zsh"
-}
 
 install_or_update_bun() {
   local bun_bin="$TARGET_HOME/.bun/bin/bun"
@@ -385,9 +364,15 @@ install_or_update_bun() {
   existing_bun="$(run_as_target_user "command -v bun 2>/dev/null || true")"
 
   if run_as_target_user "[[ -x '$bun_bin' ]]"; then
-    run_as_target_user "'$bun_bin' upgrade"
-    print_success "bun updated"
-    record_status updated "bun"
+    # The version check runs into GitHub's rate limit at times. That is no reason
+    # to stop here and leave the rest of the setup out of date.
+    if run_as_target_user "'$bun_bin' upgrade"; then
+      print_success "bun updated"
+      record_status updated "bun"
+    else
+      print_warning "bun could not be updated. The installed version stays."
+      record_status skipped "bun"
+    fi
     return
   fi
 
@@ -407,9 +392,13 @@ install_or_update_uv() {
   existing_uv="$(run_as_target_user "command -v uv 2>/dev/null || true")"
 
   if run_as_target_user "[[ -x '$uv_bin' ]]"; then
-    run_as_target_user "UV_NO_MODIFY_PATH=1 '$uv_bin' self update"
-    print_success "uv updated"
-    record_status updated "uv"
+    if run_as_target_user "UV_NO_MODIFY_PATH=1 '$uv_bin' self update"; then
+      print_success "uv updated"
+      record_status updated "uv"
+    else
+      print_warning "uv could not be updated. The installed version stays."
+      record_status skipped "uv"
+    fi
     return
   fi
 
@@ -439,352 +428,87 @@ install_or_update_pyenv() {
   maybe_optimize_pyenv
 }
 
+refresh_completion() {
+  local name="$1"
+  local command_string="$2"
+
+  # An interactive login shell sees the same PATH as the user.
+  run_as_target_user "zsh -lc 'command -v $name' >/dev/null 2>&1" || return 0
+
+  if run_as_target_user "zsh -lc '$command_string' >'$TARGET_COMPLETIONS_DIR/.$name.tmp' 2>/dev/null </dev/null" &&
+     run_as_target_user "[[ -s '$TARGET_COMPLETIONS_DIR/.$name.tmp' ]]"; then
+    run_as_target_user "mv -f '$TARGET_COMPLETIONS_DIR/.$name.tmp' '$TARGET_COMPLETIONS_DIR/_$name'"
+    print_success "$name completion refreshed"
+  else
+    print_warning "Could not generate the $name completion"
+  fi
+}
+
 refresh_generated_assets() {
   ensure_directory "$TARGET_COMPLETIONS_DIR"
 
-  # The completions directory is on fpath, so _uv and _uvx are autoloaded on the
-  # first <Tab> instead of parsing 7000 lines on every shell start. Older
-  # releases sourced uv.zsh and uvx.zsh directly.
+  # The completions directory is on fpath, so these files are autoloaded on the
+  # first <Tab>. Older releases sourced uv.zsh and uvx.zsh on every start.
   run_as_target_user "rm -f '$TARGET_COMPLETIONS_DIR/uv.zsh' '$TARGET_COMPLETIONS_DIR/uvx.zsh'"
 
-  if run_as_target_user "[[ -x '$TARGET_HOME/.local/bin/uv' ]]"; then
-    if run_as_target_user "'$TARGET_HOME/.local/bin/uv' generate-shell-completion zsh > '$TARGET_COMPLETIONS_DIR/_uv'"; then
-      print_success "uv completion refreshed"
+  refresh_completion uv "uv generate-shell-completion zsh"
+  refresh_completion uvx "uvx --generate-shell-completion zsh"
+  refresh_completion gh "gh completion -s zsh"
+  refresh_completion docker "docker completion zsh"
+  refresh_completion pnpm "pnpm completion zsh"
+  refresh_completion codex "codex completion zsh"
+}
+
+import_autojump_history() {
+  local database="$TARGET_HOME/.local/share/autojump/autojump.txt"
+
+  # zoxide replaced autojump. Take over its directories once, on first contact.
+  if command -v zoxide >/dev/null 2>&1 &&
+     run_as_target_user "[[ -s '$database' && ! -e '$TARGET_HOME/.local/share/zoxide/db.zo' ]]"; then
+    if run_as_target_user "zoxide import --from=autojump '$database'"; then
+      print_success "autojump directories imported into zoxide"
     else
-      print_warning "Could not generate uv completion"
-    fi
-
-    if run_as_target_user "'$TARGET_HOME/.local/bin/uvx' --generate-shell-completion zsh > '$TARGET_COMPLETIONS_DIR/_uvx'"; then
-      print_success "uvx completion refreshed"
-    else
-      print_warning "Could not generate uvx completion"
+      print_warning "Could not import the autojump directories into zoxide"
     fi
   fi
 }
 
-write_managed_config() {
-  local tmp_file
-  tmp_file="$(mktemp)"
-
-  cat <<'EOF' >"$tmp_file"
-# Managed by Artur's zsh-setup installer.
-# This file is sourced from ~/.zshrc and can be regenerated safely.
-#
-# Every terminal, tmux pane and `exec zsh` runs this file. Keep it free of
-# subprocesses: tools are put on PATH directly, and slow initialisation (nvm,
-# pyenv, completion scripts) is cached or deferred until first use.
-
-if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
-  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
-fi
-
-[[ -r "$HOME/.config/artur-zsh-setup/env.zsh" ]] && source "$HOME/.config/artur-zsh-setup/env.zsh"
-
-export ZSH="${ZSH:-$HOME/.oh-my-zsh}"
-export ZSH_CUSTOM="${ZSH_CUSTOM:-$ZSH/custom}"
-export ZSH_COMPDUMP="${XDG_CACHE_HOME:-$HOME/.cache}/zcompdump-$ZSH_VERSION"
-
-if [[ ! -d "${XDG_CACHE_HOME:-$HOME/.cache}" || ! -d "${XDG_STATE_HOME:-$HOME/.local/state}/zsh" ]]; then
-  mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}" "${XDG_STATE_HOME:-$HOME/.local/state}/zsh" 2>/dev/null
-fi
-
-# Generated completions such as _uv and _uvx are autoloaded on first use.
-typeset -gU fpath
-fpath=("$HOME/.config/artur-zsh-setup/completions" $fpath)
-
-HISTFILE="${XDG_STATE_HOME:-$HOME/.local/state}/zsh/history"
-HISTSIZE=50000
-SAVEHIST=50000
-
-typeset -ga plugins
-plugins=(git gitfast colored-man-pages)
-
-add_plugin_if_present() {
-  local plugin="$1"
-
-  if [[ -d "$ZSH/plugins/$plugin" || -d "$ZSH_CUSTOM/plugins/$plugin" ]]; then
-    plugins+=("$plugin")
+compile_shell_files() {
+  # zsh reads the compiled copy as long as it is newer than its source.
+  if run_as_target_user "zsh -fc '
+    for file in \"$TARGET_CONFIG_DIR\"/*.zsh(N) \"$TARGET_HOME/.p10k.zsh\"(N) \\
+      \"$TARGET_ZSH_CUSTOM\"/themes/powerlevel10k/{powerlevel10k.zsh-theme,internal/*.zsh,gitstatus/*.zsh}(N) \\
+      \"$TARGET_ZSH_CUSTOM\"/plugins/{zsh-syntax-highlighting,zsh-autosuggestions}/*.zsh(N) \\
+      \"$TARGET_ZSH/plugins/git/git.plugin.zsh\"(N); do zcompile \$file; done'"; then
+    print_success "Shell files compiled"
+  else
+    print_warning "Could not compile the shell files. The shell works, just starts a bit slower."
   fi
-}
-
-add_plugin_if_command() {
-  local command_name="$1"
-  local plugin="$2"
-
-  if command -v "$command_name" >/dev/null 2>&1; then
-    add_plugin_if_present "$plugin"
-  fi
-}
-
-add_plugin_if_present "fzf-tab"
-# zsh-completions only ships completion functions. They must be on fpath before
-# Oh My Zsh runs compinit; loading it as a plugin adds them too late.
-if [[ -d "$ZSH_CUSTOM/plugins/zsh-completions/src" ]]; then
-  fpath+=("$ZSH_CUSTOM/plugins/zsh-completions/src")
-fi
-add_plugin_if_present "zsh-autosuggestions"
-add_plugin_if_present "history-substring-search"
-add_plugin_if_present "alias-finder"
-add_plugin_if_present "laravel"
-add_plugin_if_command "command-not-found" "command-not-found"
-add_plugin_if_command "gh" "gh"
-add_plugin_if_command "docker" "docker"
-add_plugin_if_command "node" "node"
-add_plugin_if_command "yarn" "yarn"
-add_plugin_if_command "composer" "composer"
-add_plugin_if_command "tmux" "tmux"
-
-if command -v autojump >/dev/null 2>&1 || [[ -r /usr/share/autojump/autojump.zsh ]]; then
-  add_plugin_if_present "autojump"
-fi
-
-# Keep syntax highlighting at the end so it can wrap prior completions cleanly.
-add_plugin_if_present "zsh-syntax-highlighting"
-
-# zsh-autosuggestions re-wraps every widget before each prompt by default,
-# which cost about 60 ms per prompt. Bind once at the first prompt instead,
-# after all plugins and the theme have defined their widgets.
-ZSH_AUTOSUGGEST_MANUAL_REBIND=1
-
-ZSH_THEME="powerlevel10k/powerlevel10k"
-source "$ZSH/oh-my-zsh.sh"
-
-if [[ -r "$HOME/.p10k.zsh" ]]; then
-  source "$HOME/.p10k.zsh"
-fi
-
-bindkey '^[[A' history-substring-search-up 2>/dev/null || true
-bindkey '^[[B' history-substring-search-down 2>/dev/null || true
-
-# The autojump plugin already sources this file; only load it when the plugin is absent.
-if (( ! ${plugins[(Ie)autojump]} )) && [[ -r /usr/share/autojump/autojump.zsh ]]; then
-  source /usr/share/autojump/autojump.zsh
-fi
-
-if [[ -r /usr/share/doc/fzf/examples/key-bindings.zsh ]]; then
-  source /usr/share/doc/fzf/examples/key-bindings.zsh
-fi
-
-if [[ -r /usr/share/doc/fzf/examples/completion.zsh ]]; then
-  source /usr/share/doc/fzf/examples/completion.zsh
-fi
-
-zstyle ':completion:*' matcher-list 'm:{a-z}={A-Z}'
-zstyle ':completion:*' menu select
-zstyle ':completion:*' group-name ''
-zstyle ':completion:*:descriptions' format '[%d]'
-zstyle ':completion:*:warnings' format 'no matches for: %d'
-zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
-zstyle ':fzf-tab:*' switch-group ',' '.'
-
-if command -v batcat >/dev/null 2>&1; then
-  zstyle ':fzf-tab:complete:*:*' fzf-preview 'if [[ -d $realpath ]]; then ls --color=always $realpath; elif [[ -f $realpath ]]; then batcat --style=numbers --color=always $realpath; fi'
-elif command -v bat >/dev/null 2>&1; then
-  zstyle ':fzf-tab:complete:*:*' fzf-preview 'if [[ -d $realpath ]]; then ls --color=always $realpath; elif [[ -f $realpath ]]; then bat --style=numbers --color=always $realpath; fi'
-else
-  zstyle ':fzf-tab:complete:*:*' fzf-preview '[[ -d $realpath ]] && ls --color=always $realpath'
-fi
-
-setopt AUTO_CD
-setopt APPEND_HISTORY
-setopt COMPLETE_IN_WORD
-setopt EXTENDED_HISTORY
-setopt HIST_FIND_NO_DUPS
-setopt HIST_IGNORE_ALL_DUPS
-setopt HIST_REDUCE_BLANKS
-setopt HIST_VERIFY
-setopt INTERACTIVE_COMMENTS
-setopt NO_BEEP
-setopt SHARE_HISTORY
-
-take() {
-  mkdir -p -- "$1" && cd -- "$1"
-}
-
-alias art='php artisan'
-alias sail='./vendor/bin/sail'
-alias ni='npm install'
-alias nr='npm run'
-alias nrd='npm run dev'
-alias ns='npm start'
-alias ys='yarn start'
-alias d='docker'
-alias dc='docker compose'
-alias vimdiff='vim -d'
-alias rg='rg --smart-case'
-alias rgi='rg --ignore-case'
-alias bi='bun install'
-alias br='bun run'
-alias brd='bun run dev'
-alias bs='bun start'
-alias bx='bunx'
-alias ba='bun add'
-alias bad='bun add --dev'
-alias uvi='uv pip install'
-alias uvr='uv pip uninstall'
-alias uvs='uv pip sync'
-alias uvc='uv pip compile'
-alias uvv='uv venv'
-alias uvx='uvx'
-alias reload='exec zsh'
-
-if command -v batcat >/dev/null 2>&1; then
-  alias bat='batcat'
-fi
-
-if (( $+commands[pyenv] )); then
-  # `pyenv init -` forks bash and rehashes on every start. Its output only
-  # changes with pyenv itself or its plugins (it lists their `sh-` commands),
-  # so cache it and rehash when an installed Python gained or lost executables
-  # since the shims were last written.
-  () {
-    local init_cache="${XDG_CACHE_HOME:-$HOME/.cache}/artur-zsh-setup/pyenv-init.zsh"
-    if [[ ! -s $init_cache || $PYENV_ROOT/libexec/pyenv-init -nt $init_cache ||
-          $PYENV_ROOT/plugins -nt $init_cache ]]; then
-      mkdir -p "${init_cache:h}"
-      command pyenv init - --no-push-path --no-rehash zsh >|"$init_cache.$$" &&
-        mv -f "$init_cache.$$" "$init_cache"
-    fi
-    [[ -s $init_cache ]] && source "$init_cache"
-
-    local -a newest_bin=("$PYENV_ROOT"/versions/*/bin(N/om[1]))
-    if (( $#newest_bin )) && [[ $newest_bin[1] -nt $PYENV_ROOT/shims ]]; then
-      command pyenv rehash &>/dev/null &!
-    fi
-  }
-fi
-
-export EDITOR="${EDITOR:-vim}"
-EOF
-
-  install_managed_file "$tmp_file" "$TARGET_CONFIG_FILE"
-  print_success "Managed zsh config written to $TARGET_CONFIG_FILE"
 }
 
 install_managed_file() {
-  local tmp_file="$1"
+  local source_file="$1"
   local destination="$2"
 
-  ensure_directory "$TARGET_CONFIG_DIR"
-
   if is_root; then
-    install -o "$TARGET_USER" -g "$TARGET_USER" -m 0644 "$tmp_file" "$destination"
+    install -o "$TARGET_USER" -g "$TARGET_USER" -m 0644 "$source_file" "$destination"
   else
-    install -m 0644 "$tmp_file" "$destination"
+    install -m 0644 "$source_file" "$destination"
   fi
-
-  rm -f "$tmp_file"
 }
 
-write_managed_env() {
-  local tmp_file
-  tmp_file="$(mktemp)"
+install_managed_shell_files() {
+  local file
 
-  cat <<'EOF' >"$tmp_file"
-# Managed by Artur's zsh-setup installer.
-# PATH setup shared by zprofile.zsh and zshrc.zsh; can be regenerated safely.
-#
-# This runs for every login and interactive shell, so it must not fork.
-# Sourcing nvm.sh used to cost more than the rest of the startup together:
-# the default Node.js is now resolved from nvm's alias files, and nvm.sh is
-# loaded the first time `nvm` itself is called.
-
-typeset -gU path
-
-export PYENV_ROOT="$HOME/.pyenv"
-export NVM_DIR="$HOME/.nvm"
-export BUN_INSTALL="$HOME/.bun"
-
-path=("$HOME/.local/bin" $path)
-[[ -d "$PYENV_ROOT/bin" ]] && path=("$PYENV_ROOT/bin" $path)
-
-# nvm_ls_current only exists once the real nvm.sh is loaded.
-if [[ -s "$NVM_DIR/nvm.sh" ]] && (( ! $+functions[nvm_ls_current] )); then
-  () {
-    setopt local_options extended_glob
-
-    # A parent shell already selected a version (`nvm use 18`, then `exec zsh`
-    # or a new tmux pane): keep it, as loading nvm.sh would.
-    if [[ -n ${NVM_BIN-} && $NVM_BIN == "$NVM_DIR"/versions/node/v*/bin && -d $NVM_BIN ]] &&
-       (( ${path[(Ie)$NVM_BIN]} )); then
-      :
-    else
-      # Follow default -> lts/* -> lts/<codename> -> vX.Y.Z like `nvm use default`.
-      local target=default
-      local -i hops
-      for (( hops = 0; hops < 8; hops++ )); do
-        [[ -r "$NVM_DIR/alias/$target" ]] || break
-        target="$(<"$NVM_DIR/alias/$target")"
-        target="${target//[[:space:]]/}"
-      done
-
-      local -a candidates
-      case $target in
-        (node|stable)
-          candidates=("$NVM_DIR"/versions/node/v*(N/nOn)) ;;
-        (v#<->(.<->)#)
-          candidates=("$NVM_DIR/versions/node/v${target#v}"(N/) "$NVM_DIR/versions/node/v${target#v}".*(N/nOn)) ;;
-      esac
-
-      if (( ! $#candidates )); then
-        # Aliases such as "system" or an uninstalled version: let nvm decide.
-        source "$NVM_DIR/nvm.sh"
-        return
-      fi
-      export NVM_BIN="$candidates[1]/bin" NVM_INC="$candidates[1]/include/node"
-      path=("$NVM_BIN" $path)
-    fi
-
-    _artur_load_nvm() {
-      unfunction nvm nvm_find_nvmrc
-      source "$NVM_DIR/nvm.sh" --no-use
-    }
-    nvm() { _artur_load_nvm && nvm "$@" }
-    # nvm's README snippet for switching on .nvmrc calls this helper directly.
-    nvm_find_nvmrc() { _artur_load_nvm && nvm_find_nvmrc "$@" }
-  }
-fi
-
-# Keep Bun after nvm so the managed Bun OpenCode binary wins over stale npm shims.
-[[ -d "$BUN_INSTALL/bin" ]] && path=("$BUN_INSTALL/bin" $path)
-[[ -d "$PYENV_ROOT/shims" ]] && path=("$PYENV_ROOT/shims" $path)
-EOF
-
-  install_managed_file "$tmp_file" "$TARGET_ENV_FILE"
-  print_success "Managed PATH setup written to $TARGET_ENV_FILE"
+  ensure_directory "$TARGET_CONFIG_DIR"
+  for file in zshenv zprofile env zshrc aliases; do
+    install_managed_file "$SOURCE_DIR/shell/$file.zsh" "$TARGET_CONFIG_DIR/$file.zsh"
+  done
+  print_success "Managed shell files written to $TARGET_CONFIG_DIR"
 }
 
-write_managed_profile() {
-  local tmp_file
-  tmp_file="$(mktemp)"
 
-  cat <<'EOF' >"$tmp_file"
-# Managed by Artur's zsh-setup installer.
-# This file is sourced from ~/.zprofile and can be regenerated safely.
 
-[[ -r "$HOME/.config/artur-zsh-setup/env.zsh" ]] && source "$HOME/.config/artur-zsh-setup/env.zsh"
-EOF
-
-  install_managed_file "$tmp_file" "$TARGET_PROFILE_FILE"
-  print_success "Managed login profile written to $TARGET_PROFILE_FILE"
-}
-
-write_managed_zshenv() {
-  local tmp_file
-  tmp_file="$(mktemp)"
-
-  cat <<'EOF' >"$tmp_file"
-# Managed by Artur's zsh-setup installer.
-# This file is sourced from ~/.zshenv and can be regenerated safely.
-
-# Ubuntu's /etc/zsh/zshrc runs compinit before ~/.zshrc, and Oh My Zsh runs it
-# again with the full plugin fpath. Skip the first, redundant pass.
-skip_global_compinit=1
-EOF
-
-  install_managed_file "$tmp_file" "$TARGET_ZSHENV_FILE"
-  print_success "Managed zshenv written to $TARGET_ZSHENV_FILE"
-}
 
 update_loader_file() {
   local shell_file="$1"
@@ -883,11 +607,55 @@ disable_duplicate_oh_my_zsh() {
   rm -f "$tmp_file"
 }
 
+disable_duplicate_loaders() {
+  # nvm's installer appends lines that load nvm.sh on every start, which takes
+  # longer than the rest of the shell together, and earlier releases of this
+  # setup appended a tmux loader. The managed files cover both. Only the exact
+  # stock lines are touched.
+  local backup_suffix
+  local tmp_file
+
+  run_as_target_user "[[ -f '$TARGET_ZSHRC' ]]" || return 0
+  tmp_file="$(mktemp)"
+  run_as_target_user "cat '$TARGET_ZSHRC'" >"$tmp_file"
+
+  perl -pi -e '
+    if (/^\[ -s "\$NVM_DIR\/(?:nvm\.sh|bash_completion)" \] && \\\. "\$NVM_DIR\/(?:nvm\.sh|bash_completion)"/) {
+      $_ = "# Disabled by artur-zsh-setup, nvm loads on first use: $_";
+    } elsif (/^\[\[ -f "\$HOME\/\.config\/artur-zsh-setup\/tmux-auto\.zsh" \]\] && source /) {
+      $_ = "";
+    }
+  ' "$tmp_file"
+
+  if ! run_as_target_user "cat '$TARGET_ZSHRC'" | cmp -s - "$tmp_file"; then
+    backup_suffix="$(date +%Y%m%d_%H%M%S)"
+    run_as_target_user "cp '$TARGET_ZSHRC' '$TARGET_ZSHRC.backup.loaders.$backup_suffix'"
+    install_managed_file "$tmp_file" "$TARGET_ZSHRC"
+    print_success "Disabled duplicate nvm and tmux loaders in ~/.zshrc (backup: ~/.zshrc.backup.loaders.$backup_suffix)"
+  fi
+
+  rm -f "$tmp_file"
+}
+
 install_apt_packages() {
   print_step "1" "Installing Ubuntu packages with apt"
   export DEBIAN_FRONTEND=noninteractive
   run_with_sudo apt-get update
   run_with_sudo apt-get install -y "${APT_PACKAGES[@]}"
+
+  local package
+  local -a optional=()
+  for package in "${OPTIONAL_APT_PACKAGES[@]}"; do
+    if [[ -n "$(apt-cache madison "$package")" ]]; then
+      optional+=("$package")
+    else
+      print_warning "$package is not packaged for this Ubuntu release"
+    fi
+  done
+  if [[ "${#optional[@]}" -gt 0 ]]; then
+    run_with_sudo apt-get install -y "${optional[@]}"
+  fi
+
   resolve_zsh_bin
 
   if command -v update-command-not-found >/dev/null 2>&1; then
@@ -928,7 +696,9 @@ configure_default_shell() {
 
 install_zsh_stack() {
   print_step "2" "Installing or updating Oh My Zsh, theme and plugins"
-  install_oh_my_zsh
+  # Cloned instead of installed: the managed config sources single files from it,
+  # and its installer would write a second, competing ~/.zshrc.
+  git_sync_repo "Oh My Zsh" "$OH_MY_ZSH_REPO" "$TARGET_ZSH"
   git_sync_repo "Powerlevel10k" "$POWERLEVEL10K_REPO" "$TARGET_ZSH_CUSTOM/themes/powerlevel10k"
   git_sync_repo "fzf-tab" "$FZF_TAB_REPO" "$TARGET_ZSH_CUSTOM/plugins/fzf-tab"
   git_sync_repo "zsh-autosuggestions" "$ZSH_AUTOSUGGESTIONS_REPO" "$TARGET_ZSH_CUSTOM/plugins/zsh-autosuggestions"
@@ -1041,10 +811,6 @@ install_devhub_assets() {
 
   run_as_target_user "cd '$app_dir' && '$TARGET_HOME/.bun/bin/bun' install --production --frozen-lockfile"
 
-  update_loader_file "$TARGET_ZSHRC" '$HOME/.config/artur-zsh-setup/zshrc.zsh' '~/.zshrc'
-  if ! run_as_target_user "grep -Fq 'artur-zsh-setup/tmux-auto.zsh' '$TARGET_ZSHRC'"; then
-    run_as_target_user "printf '\n[[ -f \"\$HOME/.config/artur-zsh-setup/tmux-auto.zsh\" ]] && source \"\$HOME/.config/artur-zsh-setup/tmux-auto.zsh\"\n' >> '$TARGET_ZSHRC'"
-  fi
   if run_as_target_user "[[ -f '$TARGET_BASHRC' ]]" && ! run_as_target_user "grep -Fq 'artur-zsh-setup/tmux-auto.bash' '$TARGET_BASHRC'"; then
     run_as_target_user "printf '\n[[ -f \"\$HOME/.config/artur-zsh-setup/tmux-auto.bash\" ]] && source \"\$HOME/.config/artur-zsh-setup/tmux-auto.bash\"\n' >> '$TARGET_BASHRC'"
   fi
@@ -1054,15 +820,15 @@ install_devhub_assets() {
 
 apply_shell_config() {
   print_step "6" "Writing shell configuration"
-  write_managed_env
-  write_managed_config
-  write_managed_profile
-  write_managed_zshenv
+  install_managed_shell_files
   update_loader_file "$TARGET_ZSHRC" '$HOME/.config/artur-zsh-setup/zshrc.zsh' '~/.zshrc'
   update_loader_file "$TARGET_ZPROFILE" '$HOME/.config/artur-zsh-setup/zprofile.zsh' '~/.zprofile'
   update_loader_file "$TARGET_ZSHENV" '$HOME/.config/artur-zsh-setup/zshenv.zsh' '~/.zshenv'
   disable_duplicate_oh_my_zsh
+  disable_duplicate_loaders
+  import_autojump_history
   refresh_generated_assets
+  compile_shell_files
 }
 
 zshrc_loads_oh_my_zsh_directly() {
@@ -1100,7 +866,7 @@ verify_installation() {
   verify_check "Managed config exists" "run_as_target_user \"[[ -f '$TARGET_CONFIG_FILE' ]]\"" || true
   verify_check "Managed login profile exists" "run_as_target_user \"[[ -f '$TARGET_PROFILE_FILE' ]]\"" || true
   verify_check "Managed PATH setup exists" "run_as_target_user \"[[ -f '$TARGET_ENV_FILE' ]]\"" || true
-  verify_check "Managed config syntax is valid" "run_as_target_user \"zsh -n '$TARGET_CONFIG_FILE' && zsh -n '$TARGET_ENV_FILE'\"" || true
+  verify_check "Managed config syntax is valid" "run_as_target_user \"for file in '$TARGET_CONFIG_DIR'/*.zsh; do zsh -n \\\"\\\$file\\\" || exit 1; done\"" || true
   verify_check "~/.zshrc loads Oh My Zsh only through the managed block" "! zshrc_loads_oh_my_zsh_directly" || true
   verify_check "Login zsh startup succeeds" "run_as_target_user \"zsh -l -c 'exit 0'\"" || true
   verify_check "Interactive zsh startup succeeds" "run_as_target_user \"zsh -i -c 'exit 0'\"" || true

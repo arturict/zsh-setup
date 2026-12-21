@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/artur-zsh-setup"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/devhub"
 TIPS_FILE="$CONFIG_DIR/content/tips.tsv"

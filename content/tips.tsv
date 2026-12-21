@@ -8,6 +8,7 @@ git	git restore -p DATEI	Wählt einzelne lokale Änderungen zum Verwerfen aus.
 git	git log --oneline --graph --all	Zeigt Branches und Historie kompakt als Graph.
 shell	Ctrl-r	Durchsucht mit fzf deine bisherige Shell-History.
 shell	Alt-c	Springt mit fzf schnell in ein Unterverzeichnis.
+shell	j ORDNER	Springt mit zoxide in ein oft besuchtes Verzeichnis; ji zeigt eine Auswahl.
 shell	take NAME	Erstellt ein Verzeichnis und wechselt direkt hinein.
 search	rg TEXT	Durchsucht Dateien rekursiv, schnell und Git-aware.
 search	fzf	Wählt Dateien oder Eingaben interaktiv über Fuzzy Search.
