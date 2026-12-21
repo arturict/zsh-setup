@@ -69,9 +69,11 @@ Die Statusleiste zeigt immer Hostname, Session, Fenster, aktuelles Verzeichnis u
 
 ## Installierte Werkzeuge
 
-Ubuntu/WSL erhält unter anderem Zsh, Powerlevel10k, GitHub CLI, fzf, ripgrep, bat, tmux, Node LTS, Bun, uv, pyenv, Codex, Claude Code und OpenCode. Ausserdem werden `~/repos`, `~/school` und `~/scratch` angelegt.
+Ubuntu/WSL erhält unter anderem Zsh, Powerlevel10k, GitHub CLI, fzf, ripgrep, bat, eza, fd, zoxide, tmux, Node LTS, Bun, uv, pyenv, Codex, Claude Code und OpenCode. Ausserdem werden `~/repos`, `~/school` und `~/scratch` angelegt.
 
 Windows erhält Windows Terminal, PowerShell, Git, GitHub CLI, VS Code und Tailscale. WSL/Ubuntu bleibt die eigentliche Linux-Entwicklungsumgebung.
+
+Die Shell-Konfiguration liegt in [`shell/`](shell/) und wird bei jedem Update überschrieben. Eigene Einstellungen gehören in `~/.zshrc` unterhalb des markierten Blocks. Seit Dezember 2026 ersetzt `zoxide` das bisherige `autojump`: `j` funktioniert weiter, bekannte Verzeichnisse werden einmalig übernommen. Oh My Zsh liefert nur noch einzelne Dateien wie die Git-Aliase.
 
 ## Logins
 

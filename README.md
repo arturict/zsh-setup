@@ -22,8 +22,8 @@ The scripts are safe to run again for updates. Existing shell files are backed u
 
 Ubuntu and WSL:
 
-- Zsh, Oh My Zsh, Powerlevel10k and completion plugins
-- Git, GitHub CLI, fzf, ripgrep, bat, tmux and build tools
+- Zsh with Powerlevel10k, fzf-tab, autosuggestions, syntax highlighting and the git aliases of Oh My Zsh
+- Git, GitHub CLI, fzf, ripgrep, bat, tmux and build tools; eza, fd and zoxide where Ubuntu packages them
 - Node.js LTS through nvm, Bun, uv and pyenv
 - Codex CLI, Claude Code and OpenCode
 - `~/repos`, `~/school` and `~/scratch`
@@ -121,10 +121,11 @@ bash setup.sh --skip-optional-tools
 ```text
 ~/.config/artur-zsh-setup/
 ├── env.zsh             PATH for login and interactive shells
-├── zshrc.zsh
+├── zshrc.zsh           options, completion, plugins, prompt
+├── aliases.zsh
 ├── zprofile.zsh
 ├── zshenv.zsh
-├── completions/        generated completions such as _uv
+├── completions/        generated completions such as _uv and _gh
 ├── tmux-auto.zsh
 ├── tmux-auto.bash
 └── content/
@@ -133,21 +134,30 @@ bash setup.sh --skip-optional-tools
 ~/.tmux.conf
 ```
 
-The installer only adds marked loader blocks to `.zshrc`/`.zprofile`/`.zshenv` and one guarded tmux loader to `.bashrc` where applicable.
+The files come from [`shell/`](shell/) and are overwritten by every update. Your own settings belong in `~/.zshrc` below the managed block; `~/.oh-my-zsh/custom/*.zsh` is loaded as well.
+
+The installer only adds marked loader blocks to `.zshrc`/`.zprofile`/`.zshenv` and one guarded tmux loader to `.bashrc` where applicable. It also disables two known duplicates in `.zshrc`, after a backup: an untouched Oh My Zsh template and the lines the nvm installer appends.
 
 ## Shell startup
 
-Every terminal, tmux pane and `exec zsh` runs the managed config, so it avoids starting processes:
+Every terminal, tmux pane and `exec zsh` runs the managed config, so it starts no processes once its caches are warm:
 
+- Oh My Zsh is a library, not a framework: single files such as the git aliases are sourced from its checkout, `oh-my-zsh.sh` never runs. Its themes, update prompts and unused plugins are gone.
 - Node.js from nvm's default alias is put on `PATH` directly; `nvm.sh` loads the first time you run `nvm`.
-- The `pyenv init` output is cached, and shims are rehashed in the background only after a Python version gained or lost executables.
-- Oh My Zsh runs `compinit` once; Ubuntu's global `compinit` is skipped, and generated completions are autoloaded on first use.
+- `compinit` runs once and reuses its dump until a completion directory changes.
+- The output of `zoxide init`, `pyenv init` and `dircolors` is cached until the tool changes.
+- SSH logins enter tmux before anything else loads.
 
-Releases before October 2026 let the Oh My Zsh installer write its template `~/.zshrc` on new machines, which loaded Oh My Zsh a second time. Re-running the setup disables an untouched template (with a backup) and warns when the file was customised. Measure the startup time with:
+Check an installed shell, including its start time, with:
 
 ```bash
-for i in {1..10}; do /usr/bin/time -f %e zsh -i -c exit; done
+bash tests/shell.sh
 ```
+
+### Changes in December 2026
+
+- `zoxide` replaces `autojump`. `j` keeps working, `ji` opens a picker, and existing autojump directories are imported once.
+- Removed with the Oh My Zsh framework: the alias sets of its docker, tmux, yarn, composer and laravel plugins (`dps`, `tl`, `y`, `sail`, ...). `d`, `dc` and `t` stay. New: `p`, `pin`, `prd` and `px` for pnpm.
 
 ## Repository layout
 
@@ -156,6 +166,8 @@ assets/                 managed tmux and shell integration
 bin/                    devhub and helper commands
 content/                tips and guided lessons
 tui/                    OpenTUI TypeScript application
+shell/                  managed zsh configuration
+tests/                  checks for an installed shell
 install-zsh-setup.sh    Ubuntu/WSL implementation
 setup.sh                Linux entry point
 setup.ps1               Windows entry point

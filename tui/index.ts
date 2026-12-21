@@ -1,10 +1,13 @@
 import {
-  Box,
+  BoxRenderable,
   SelectRenderable,
   SelectRenderableEvents,
-  Text,
+  TextRenderable,
   createCliRenderer,
+  type BoxOptions,
   type KeyEvent,
+  type Renderable,
+  type TextOptions,
 } from "@opentui/core"
 
 const home = process.env.HOME ?? "~"
@@ -26,12 +29,20 @@ const tips = [
   ["Ctrl-a d", "Trennen; Prozesse laufen remote weiter"],
   ["t", "Projekt-Session automatisch öffnen"],
   ["Ctrl-r", "Shell-History mit fzf durchsuchen"],
+  ["j ORDNER", "In ein oft besuchtes Verzeichnis springen"],
   ["rg TEXT", "Projektdateien schnell durchsuchen"],
   ["git switch -", "Zum vorherigen Branch zurückwechseln"],
 ]
 const tip = tips[Math.floor(Date.now() / 86_400_000) % tips.length]!
 
 const renderer = await createCliRenderer({ exitOnCtrlC: true })
+
+function Box(options: BoxOptions, ...children: Renderable[]) {
+  const box = new BoxRenderable(renderer, options)
+  for (const child of children) box.add(child)
+  return box
+}
+const Text = (options: TextOptions) => new TextRenderable(renderer, options)
 
 const menu = new SelectRenderable(renderer, {
   id: "main-menu",
